@@ -1,7 +1,7 @@
 /* js/ui.js
- * Battle HUD and status presentation (Trilingual EN / JA / ZH-Hant, synced with data/moves.json).
+- Battle HUD and status presentation (Trilingual EN / JA / ZH-Hant, synced with data/moves.json).
  *
- * Patch: numeric-status-hud-2 + cyber-tokusatsu-jp-hud + glass-shatter-dmg-fx + i18n-ja-zh + orientation-unlock + 5-insect-tiers + stronger-dynamo + movelist-riders-sync + movelist-label-hud-sync + dual-battle-scoreboard
+- Patch: numeric-status-hud-2 + cyber-tokusatsu-jp-hud + glass-shatter-dmg-fx + i18n-ja-zh + orientation-unlock + 5-insect-tiers + stronger-dynamo + movelist-riders-sync + movelist-label-hud-sync + dual-battle-scoreboard-draggable
  */
 (function (g) {
   "use strict";
@@ -262,7 +262,8 @@
         subtotal: "Subtotal",
         multiplier: "Difficulty",
         total: "TOTAL SCORE",
-        closeAria: "Hide score panel"
+        closeAria: "Hide score panel",
+        dragHint: "Drag to move"
       }
     },
 
@@ -347,7 +348,8 @@
         subtotal: "小計",
         multiplier: "難易度倍率",
         total: "総合スコア",
-        closeAria: "スコア表示を閉じる"
+        closeAria: "スコア表示を閉じる",
+        dragHint: "ドラッグして移動"
       }
     },
 
@@ -432,7 +434,8 @@
         subtotal: "小計",
         multiplier: "難度分",
         total: "總得分",
-        closeAria: "隱藏積分面板"
+        closeAria: "隱藏積分面板",
+        dragHint: "拖曳移動視窗"
       }
     }
   });
@@ -1448,7 +1451,7 @@
           ? "win"
           : "loss";
 
-    const maxRounds = Math.max(2, number(g.COMBAT_RULES?.MAX_ROUNDS, 40));
+    const maxRounds = Math.max(2, number(g.COMBAT_RULES?.MAX_ROUNDS, 50));
     const currentRoundNum = clamp(number(coreState.round, 1), 1, maxRounds);
 
     const damageBaseScore = Math.round(5000 * (number(stats.damageDealt) / Math.max(1, number(foe.maxLp, 3000))));
@@ -1518,11 +1521,116 @@
     };
   }
 
+  function resetScoreboardPosition(panel) {
+    if (!panel) return;
+    panel.classList.remove("kf-sb-dragged", "kf-sb-dragging");
+    panel.style.left = "";
+    panel.style.top = "";
+    panel.style.transform = "";
+    panel.style.animation = "";
+  }
+
+  function bindScoreboardWindowEvents(panel) {
+    if (!panel || panel.dataset.kfWindowBound === "1") return;
+    panel.dataset.kfWindowBound = "1";
+
+    // Prevent clicks/taps inside the scoreboard window from triggering
+    // the "click anywhere on screen to leave" victory-screen handler.
+    ["click", "mousedown", "pointerdown", "touchstart"].forEach(evtName => {
+      panel.addEventListener(evtName, e => {
+        e.stopPropagation();
+      });
+    });
+
+    let dragging = false;
+    let activePointerId = null;
+    let offsetX = 0;
+    let offsetY = 0;
+    let moved = false;
+
+    panel.addEventListener("pointerdown", e => {
+      const header = e.target.closest(".kf-sb-header");
+      if (!header || e.target.closest(".kf-sb-close")) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = panel.getBoundingClientRect();
+      panel.classList.add("kf-sb-dragged", "kf-sb-dragging");
+      panel.style.animation = "none";
+      panel.style.transform = "none";
+      panel.style.left = `${rect.left}px`;
+      panel.style.top = `${rect.top}px`;
+
+      dragging = true;
+      moved = false;
+      activePointerId = e.pointerId;
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+
+      try {
+        panel.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    });
+
+    panel.addEventListener("pointermove", e => {
+      if (!dragging || e.pointerId !== activePointerId) return;
+
+      e.preventDefault();
+      moved = true;
+
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+      const rect = panel.getBoundingClientRect();
+      const pad = 8;
+
+      const maxLeft = Math.max(pad, vw - rect.width - pad);
+      const maxTop = Math.max(pad, vh - rect.height - pad);
+
+      const nextLeft = clamp(e.clientX - offsetX, pad, maxLeft);
+      const nextTop = clamp(e.clientY - offsetY, pad, maxTop);
+
+      panel.style.left = `${nextLeft}px`;
+      panel.style.top = `${nextTop}px`;
+    });
+
+    const endDrag = e => {
+      if (!dragging || e.pointerId !== activePointerId) return;
+
+      dragging = false;
+      activePointerId = null;
+      panel.classList.remove("kf-sb-dragging");
+
+      try {
+        if (panel.hasPointerCapture(e.pointerId)) {
+          panel.releasePointerCapture(e.pointerId);
+        }
+      } catch (_) {}
+
+      // Swallow any trailing click synthesized right after dragging
+      if (moved) {
+        const swallowClick = ev => {
+          ev.stopPropagation();
+          ev.preventDefault();
+        };
+        window.addEventListener("click", swallowClick, { capture: true, once: true });
+        setTimeout(() => {
+          window.removeEventListener("click", swallowClick, { capture: true });
+        }, 120);
+      }
+    };
+
+    panel.addEventListener("pointerup", endDrag);
+    panel.addEventListener("pointercancel", endDrag);
+  }
+
   function hideBattleScoreboard() {
     lastScoreboardSignature = "";
     dismissedScoreboardSignature = "";
     const panel = byId("kf-battle-scoreboard");
     if (panel) {
+      resetScoreboardPosition(panel);
       panel.hidden = true;
       panel.style.display = "none";
     }
@@ -1582,15 +1690,17 @@
     if (!panel) {
       panel = document.createElement("div");
       panel.id = "kf-battle-scoreboard";
-      panel.setAttribute("role", "region");
+      panel.setAttribute("role", "dialog");
       panel.setAttribute("aria-label", s.title);
       const host = byId("battle-screen") || document.body;
       host.appendChild(panel);
     }
 
+    bindScoreboardWindowEvents(panel);
+
     panel.innerHTML = `
-      <div class="kf-sb-header">
-        <span class="kf-sb-title">${escapeHtml(s.title)}</span>
+      <div class="kf-sb-header" title="${escapeHtml(s.dragHint)}">
+        <span class="kf-sb-title"><span class="kf-sb-grip" aria-hidden="true">⋮⋮</span> ${escapeHtml(s.title)}</span>
         <button type="button" class="kf-sb-close" aria-label="${escapeHtml(s.closeAria)}">✕</button>
       </div>
 
@@ -1634,7 +1744,11 @@
 
     const closeBtn = panel.querySelector(".kf-sb-close");
     if (closeBtn) {
-      closeBtn.onclick = () => {
+      closeBtn.onclick = e => {
+        if (e) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
         dismissedScoreboardSignature = matchSignature;
         panel.hidden = true;
         panel.style.display = "none";
@@ -2559,7 +2673,7 @@
         background: rgba(68, 48, 10, 0.85) !important;
       }
 
-      /* --- End-of-Battle Dual-Player Scoreboard --- */
+      /* --- End-of-Battle Dual-Player Scoreboard (Draggable Floating Window) --- */
       #kf-battle-scoreboard {
         position: fixed;
         top: 50%;
@@ -2584,6 +2698,16 @@
         animation: kfScoreboardPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
       }
 
+      #kf-battle-scoreboard.kf-sb-dragged {
+        animation: none;
+        transform: none;
+      }
+
+      #kf-battle-scoreboard.kf-sb-dragging {
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.94), 0 0 32px rgba(0, 240, 255, 0.35);
+        border-color: rgba(0, 240, 255, 0.75);
+      }
+
       @keyframes kfScoreboardPop {
         0% {
           opacity: 0;
@@ -2600,8 +2724,24 @@
         align-items: center;
         justify-content: space-between;
         margin-bottom: 10px;
-        padding-bottom: 6px;
+        padding: 2px 4px 8px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        cursor: grab;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
+      }
+
+      #kf-battle-scoreboard.kf-sb-dragging .kf-sb-header {
+        cursor: grabbing;
+      }
+
+      .kf-sb-grip {
+        display: inline-block;
+        margin-right: 4px;
+        opacity: 0.65;
+        letter-spacing: -1px;
+        font-size: 0.95em;
       }
 
       .kf-sb-title {
@@ -3036,7 +3176,7 @@
 
   g.UI = {
     ...(g.UI || {}),
-    PATCH: "numeric-status-hud-2-i18n-ja-zh-5tiers-stronger-movelist-label-sync-dual-scoreboard",
+    PATCH: "numeric-status-hud-2-i18n-ja-zh-5tiers-stronger-movelist-label-sync-dual-scoreboard-draggable",
     RIDER_META,
     updatePlayerHUD,
     showDamagePopup,
