@@ -21,7 +21,6 @@
 
   // Temporarily hidden from live roster until unlocked for release.
   const DISABLED_LIVE_RIDER_IDS = new Set([
-    "skyrider",
     "super_1"
   ]);
 
